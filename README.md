@@ -106,3 +106,39 @@ byte-identical. **Doors** is the reference consumer - copy its `scripts/`
 (`bootstrap.ps1`, `install-tools.ps1`, `generate-wiki-api.ps1`,
 `wiki-api.config.ps1`) and `.github/workflows/generate-wiki.yml` to onboard a
 new addon.
+
+## Workshop beta publishing
+
+The beta jobs in Doors, TARDIS and Sonic-Screwdriver call
+`publish-workshop.yml` with `beta: true`, `contents: read` and `actions: read`.
+Keep the reusable workflow pinned by full SHA. It checks out its helper at
+`job.workflow_sha`. The caller token reads receipts. The artifact action
+uses the runner's artifact service. No new secret or variable is needed.
+
+After both checks, the item lock covers packing, comparison, Steam and receipt
+storage. Doors checks and packs one world-portals SHA. Automatic runs and
+ordinary dispatches on main skip superseded revisions. Doors also checks the
+two world-portals push jobs for that SHA, since the dispatch job itself may
+still be running. Keep those job names in sync with `src/workshop/beta.py`.
+If that CI history expires, rerun world-portals CI or explicitly force a
+verified pair. The existing world-portals dispatch token still needs access
+to run Doors CI.
+
+The fingerprint covers the packed paths, bytes and canonical header metadata.
+Bump `SCHEMA` when comparison semantics change. Only main push/dispatch
+attempts of the caller's `.github/workflows/ci.yml` using the pinned publisher
+can supply a baseline. Missing, expired or incompatible receipts trigger a
+fresh upload. API permission or service errors fail the lookup. The artifact
+uses repository retention. A receipt proves Steam succeeded even if a later
+step failed.
+
+Dispatch CI with `publish: true` to evaluate. To restore a missing or stale
+baseline after Steam succeeds but receipt storage fails, dispatch on main with
+both `publish: true` and `force_publish: true`. The failed save leaves the
+previous receipt in place, so automatic comparisons can be wrong until then.
+Force deliberately bypasses freshness and comparison for the selected build.
+After a deliberate off-main upload, force main to restore it.
+
+Run `FASTGMAD=/absolute/path/to/fastgmad python3 -B tests/test_workshop.py`
+on Linux with the publisher's fastgmad version. The tests use temporary
+addons, mocked GitHub responses and a SteamCMD stub.

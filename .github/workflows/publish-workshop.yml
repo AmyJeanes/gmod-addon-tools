@@ -15,6 +15,14 @@ on:
         description: "Target Steam Workshop item id"
         type: string
         required: true
+      beta:
+        description: Compare the packed beta with the last published receipt
+        type: boolean
+        default: false
+      force_publish:
+        description: Manually republish the checked beta even if unchanged
+        type: boolean
+        default: false
       mfa:
         description: "Use the phone-entered Steam Guard flow (owner account) instead of direct login"
         type: boolean
@@ -61,7 +69,7 @@ on:
         default: ""
     outputs:
       uploaded:
-        description: "true when a real Workshop upload succeeded (false for a dry run, preview, or mfa-denied)"
+        description: "true when a real Workshop upload succeeded (false for a skip, dry run, preview, or mfa-denied)"
         value: ${{ jobs.publish.outputs.uploaded }}
     secrets:
       STEAM_USERNAME:
@@ -75,15 +83,17 @@ on:
       DISCORD_WEBHOOK_URL:
         required: false
 
-permissions:
-  contents: read
+# Inherit caller permissions: contents: read, plus actions: read for beta.
 
 concurrency:
   # Serialise runs targeting the same item; different items publish in parallel.
   group: workshop-publish-${{ inputs.workshop_id }}
   cancel-in-progress: false
+  # A late stale run must not evict the current revision from the pending slot.
+  queue: ${{ inputs.beta && !inputs.dry_run && !inputs.mfa && !inputs.preview_tag && 'max' || 'single' }}
 
 env:
+  CHECK_BETA: ${{ inputs.beta && !inputs.mfa && !inputs.dry_run && inputs.preview_tag == '' }}
   NTFY_URL: "https://ntfy.amyjeanes.com"
   NTFY_TOPIC: "steam-release"
   # renovate: datasource=github-releases depName=WilliamVenner/fastgmad
@@ -95,8 +105,6 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       uploaded: ${{ steps.upload.outputs.uploaded }}
-    permissions:
-      contents: read
     steps:
       - name: Checkout addon
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -126,19 +134,6 @@ jobs:
       # All the slow setup (SteamCMD, fastgmad, packing) runs BEFORE the Guard-code
       # prompt, so an mfa code is consumed within seconds of your reply and can't
       # go stale.
-      - name: Install SteamCMD
-        if: inputs.preview_tag == '' # a change-note preview never logs in
-        timeout-minutes: 5 # Steam's CDN can hang the download indefinitely; a normal install is well under a minute
-        run: |
-          set -euo pipefail
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq lib32gcc-s1
-          mkdir -p "$HOME/Steam"
-          # -4: GitHub runners are dual-stack but their IPv6 egress often black-holes, so an
-          # IPv6 connection to Akamai establishes then stalls mid-transfer and curl hangs. Force IPv4.
-          curl -4 -fsSL https://steamcdn-a.akamaihd.net/client/installer/steamcmd_linux.tar.gz | tar zxf - -C "$HOME/Steam"
-          "$HOME/Steam/steamcmd.sh" +quit >/dev/null 2>&1 || true # bootstrap/self-update so login is instant later
-
       - name: Install fastgmad
         run: |
           set -euo pipefail
@@ -167,7 +162,41 @@ jobs:
           mkdir -p /tmp/addon
           ( cd "$content" && /tmp/fastgmad/fastgmad create -folder . -out /tmp/addon/addon.gma )
 
+      - name: Checkout guard at the reusable workflow revision
+        if: env.CHECK_BETA == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: AmyJeanes/gmod-addon-tools
+          ref: ${{ job.workflow_sha }}
+          path: tools
+          persist-credentials: false
+          sparse-checkout: src/workshop
+
+      - name: Compare packaged beta under the item lock
+        id: beta
+        if: env.CHECK_BETA == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WORKSHOP_ID: ${{ inputs.workshop_id }}
+          MERGE_REPO: ${{ inputs.merge_repo }}
+          FORCE: ${{ inputs.force_publish }}
+        run: python3 tools/src/workshop/beta.py
+
+      - name: Install SteamCMD
+        if: inputs.preview_tag == '' && steps.beta.outputs.publish != 'false' # a change-note preview never logs in
+        timeout-minutes: 5 # Steam's CDN can hang the download indefinitely; a normal install is well under a minute
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq lib32gcc-s1
+          mkdir -p "$HOME/Steam"
+          # -4: GitHub runners are dual-stack but their IPv6 egress often black-holes, so an
+          # IPv6 connection to Akamai establishes then stalls mid-transfer and curl hangs. Force IPv4.
+          curl -4 -fsSL https://steamcdn-a.akamaihd.net/client/installer/steamcmd_linux.tar.gz | tar zxf - -C "$HOME/Steam"
+          "$HOME/Steam/steamcmd.sh" +quit >/dev/null 2>&1 || true # bootstrap/self-update so login is instant later
+
       - name: Resolve change-note source
+        if: steps.beta.outputs.publish != 'false'
         env:
           GH_TOKEN: ${{ github.token }}
           THIS_REPO: ${{ github.repository }}
@@ -190,6 +219,7 @@ jobs:
           fi
 
       - name: Compose Steam change note
+        if: steps.beta.outputs.publish != 'false'
         env:
           ADDON: ${{ inputs.addon }}
           MERGE_REPO: ${{ inputs.merge_repo }}
@@ -297,7 +327,7 @@ jobs:
 
       - name: Publish to Steam Workshop
         id: upload
-        if: steps.guard.outputs.denied != 'true' && inputs.preview_tag == ''
+        if: steps.beta.outputs.publish != 'false' && steps.guard.outputs.denied != 'true' && inputs.preview_tag == ''
         # Secrets are scoped to this one step. Split login: consume the login (and,
         # for mfa, the Guard code) first, then upload with the established session.
         env:
@@ -337,6 +367,29 @@ jobs:
         run: |
           echo "::group::workshop_log.txt"; cat "$HOME/Steam/logs/workshop_log.txt" 2>/dev/null || true; echo "::endgroup::"
           echo "::group::stderr.txt"; cat "$HOME/Steam/logs/stderr.txt" 2>/dev/null || true; echo "::endgroup::"
+
+      - name: Write published beta receipt
+        id: receipt
+        if: steps.beta.outputs.publish == 'true' && steps.upload.outputs.uploaded == 'true'
+        env:
+          WORKSHOP_ID: ${{ inputs.workshop_id }}
+          FINGERPRINT: ${{ steps.beta.outputs.fingerprint }}
+        run: python3 tools/src/workshop/beta.py receipt > "$RUNNER_TEMP/receipt.json"
+
+      - name: Save published beta receipt
+        id: save
+        if: steps.receipt.outcome == 'success'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: workshop-beta-${{ inputs.workshop_id }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/receipt.json
+          if-no-files-found: error
+
+      - name: Report missing beta receipt
+        if: always() && steps.beta.outputs.publish == 'true' && steps.upload.outputs.uploaded == 'true' && steps.save.outcome != 'success'
+        run: |
+          echo "::error::Steam upload succeeded but saving its receipt failed. Dispatch CI with publish and force_publish to restore the baseline."
+          exit 1
 
       - name: Announce the update on Discord
         # Success only - a dry run, a preview or an mfa-denied publish stays quiet.

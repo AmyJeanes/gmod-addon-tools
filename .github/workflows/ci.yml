@@ -41,3 +41,12 @@ jobs:
       - name: LSP reader timeout regression
         shell: pwsh
         run: ./tests/lsp-read-timeout.ps1
+
+      - name: Test Workshop beta guard without Steam
+        run: |
+          set -euo pipefail
+          version=$(sed -n 's/^  FASTGMAD_VERSION: "\(.*\)"$/\1/p' .github/workflows/publish-workshop.yml)
+          curl -fsSL -o /tmp/fastgmad.zip "https://github.com/WilliamVenner/fastgmad/releases/download/$version/fastgmad_linux.zip"
+          unzip -oq /tmp/fastgmad.zip -d /tmp/fastgmad
+          chmod +x /tmp/fastgmad/fastgmad
+          FASTGMAD=/tmp/fastgmad/fastgmad python3 -B tests/test_workshop.py
