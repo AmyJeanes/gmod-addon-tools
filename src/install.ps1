@@ -16,7 +16,7 @@ $GluaLsVersion  = '1.4.7'
 # git-refs customManager in renovate.json.
 # renovate: datasource=git-refs depName=https://github.com/Pollux12/annotations-gmod-glua-ls
 $GluaApiBranch  = 'gluals-annotations-prerelease'
-$GluaApiVersion = '5283dc69f4356f7df8a6cc14807ca74acecdb094'
+$GluaApiVersion = '8aad7578aa2c609f5a3da4fa4b601e8791a9f885'
 # glua_doc_cli drives the wiki generator + typing gate - it parses the ---@class /
 # ---@field annotations into a JSON type model. It is the GLua fork's doc CLI (same
 # analyzer core as glua_ls / glua_check), so it resolves types like the IDE, unlike
